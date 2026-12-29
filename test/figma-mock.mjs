@@ -75,7 +75,12 @@ class Text {
   constructor() { this.characters = ""; this.fontSize = 16; }
 }
 
-export function createFigma({ pages = ["Page 1"] } = {}) {
+/**
+ * `editorType`: "figjam" (default) or "figma" (Design). `loadFont(font)`: what each
+ * figma.loadFontAsync call returns (default: resolves at once), so a test can hold a draw at
+ * its font load and finish draws in any order.
+ */
+export function createFigma({ pages = ["Page 1"], editorType = "figjam", loadFont } = {}) {
   const messages = [];
   const handlers = {};
   const pageNodes = pages.map((name) => new Page(name));
@@ -84,6 +89,7 @@ export function createFigma({ pages = ["Page 1"] } = {}) {
   root.children = pageNodes;
   const figma = {
     mixed: Symbol("mixed"),
+    editorType,
     fileKey: undefined,
     root,
     get currentPage() { return current; },
@@ -92,8 +98,16 @@ export function createFigma({ pages = ["Page 1"] } = {}) {
     on(event, fn) { (handlers[event] ??= []).push(fn); },
     ui: { onmessage: null, postMessage: (m) => messages.push(m) },
     clientStorage: { getAsync: async () => "", setAsync: async () => {}, deleteAsync: async () => {} },
-    viewport: { scrollAndZoomIntoView() {} },
-    loadFontAsync: async () => {},
+    viewport: { center: { x: 0, y: 0 }, scrollAndZoomIntoView() {} },
+    loadFontAsync: (font) => (loadFont ? loadFont(font) : Promise.resolve()),
+    createFrame() {
+      const n = new Node("FRAME", figma);
+      n.children = [];
+      n.cornerRadius = 0;
+      n.clipsContent = true;
+      Object.assign(n, container);
+      return n;
+    },
     createShapeWithText() {
       const n = new Node("SHAPE_WITH_TEXT", figma);
       n.shapeType = "SQUARE";

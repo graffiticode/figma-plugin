@@ -7,7 +7,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ```bash
 npm run build          # Full build (TypeScript + copy UI)
 npm run build:code     # TypeScript only → dist/code.js
-npm run build:ui       # Copy src/ui.html → dist/ui.html
+npm run build:ui       # dist/ui.html: src/ui.html with src/watch.js inlined, fixture loader removed
+npm run build:dev      # the same, keeping the dev-only fixture loader
 ```
 
 npm test               # build, then node:test on test/*.test.mjs
@@ -19,7 +20,7 @@ configured. TypeScript strict mode is enabled via `tsconfig.json`.
 
 ## Architecture
 
-This is a FigJam plugin (not Figma design — `editorType: ["figjam"]` in manifest.json). It has the standard Figma plugin two-process architecture:
+This plugin runs in FigJam (boards) and Figma Design (L0189 software views): `editorType: ["figjam", "figma"]` in manifest.json. Boards are refused outside FigJam and software views outside Design. It has the standard Figma plugin two-process architecture:
 
 - **Sandbox** (`src/code.ts` → `dist/code.js`): Runs in Figma's plugin sandbox with access to the Figma document API. Contains color utilities, renderer functions, and the message handler entry point. TypeScript compiles with `module: "none"` (no bundler, single output file).
 - **UI** (`src/ui.html` → `dist/ui.html`): Runs in an iframe. Handles user input (API key, item IDs), fetches each item's compiled data through the console GraphQL `itemData(id)` query, polls for changes, and sends it to the sandbox via `postMessage`.
@@ -66,3 +67,13 @@ The plugin can only reach hosts listed in `manifest.json` → `networkAccess.all
 ## Reloading after changes
 
 Rebuild with `npm run build`, then in Figma use **Plugins → Development → Graffiticode** again — Figma reloads `dist/` each run. No hot reload.
+
+## Software views (L0189)
+
+`isSoftwareView(data)` (`type: "software-view"`, `version: 1`) → `drawSoftwareView(itemId, data, seq)`, outside `getRenderer`/`draw`, which stay the FigJam path. One top-level frame per item (plugin data `kind: "software-view"`), found again by `itemId`; children are frames per laid-out box (`nodeId`, `kind` module/function) and vectors per route (`nodeId` = drawn edge id, `calls`). Boxes and routes are the compiler's `layout` (`languages/l0189/crates/core/src/layout.rs`), drawn as given.
+
+- The replacement is built beside the current frame and swapped in only when complete; any error deletes every node the draw made and keeps the current frame.
+- `latestSeq[itemId]`: a draw older than the newest started is discarded (`draw-superseded`), checked after the font wait and again before the swap.
+- Fonts (Inter Regular, Medium, Semi Bold) load together before anything is created; one that fails fails the draw.
+- The sandbox answers every numbered draw with `drawn`, `draw-failed` or `draw-superseded`; `src/watch.js` records a payload as drawn only on `drawn`, retries a failed one with backoff (3s doubling to 60s), and keeps errors per item (`watch.test.mjs`).
+- Fixtures: `test/fixtures/software/*.json`, `/compile` answers from `cargo run -q --example fixtures` in `languages/l0189/crates/core`.

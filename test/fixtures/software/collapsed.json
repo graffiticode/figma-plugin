@@ -1,0 +1,146 @@
+{
+  "data": {
+    "type": "software-view",
+    "version": 1,
+    "snapshot": {
+      "repo": "graffiticode/graffiticode",
+      "revision": "cd1941eb",
+      "time": "2026-12-29T10:00:00Z"
+    },
+    "nodes": [
+      {
+        "id": "a",
+        "kind": "module",
+        "name": "A",
+        "parent": null
+      },
+      {
+        "id": "a1",
+        "kind": "function",
+        "name": "first",
+        "parent": "a",
+        "source": {
+          "path": "src/a.ts",
+          "line": 1
+        }
+      },
+      {
+        "id": "a2",
+        "kind": "function",
+        "name": "second",
+        "parent": "a",
+        "source": {
+          "path": "src/a.ts",
+          "line": 9
+        }
+      },
+      {
+        "id": "b",
+        "kind": "module",
+        "name": "B",
+        "parent": null
+      },
+      {
+        "id": "b1",
+        "kind": "function",
+        "name": "third",
+        "parent": "b",
+        "source": {
+          "path": "src/b.ts",
+          "line": 3
+        }
+      },
+      {
+        "id": "b2",
+        "kind": "function",
+        "name": "fourth",
+        "parent": "b",
+        "source": {
+          "path": "src/b.ts",
+          "line": 30
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "a1->b1",
+        "from": "a1",
+        "to": "b1",
+        "inferred": false
+      },
+      {
+        "id": "a2->b2",
+        "from": "a2",
+        "to": "b2",
+        "inferred": true
+      },
+      {
+        "id": "a1->a2",
+        "from": "a1",
+        "to": "a2",
+        "inferred": false
+      }
+    ],
+    "view": {
+      "level": "MODULE",
+      "expand": [],
+      "show": [
+        "CALLS"
+      ],
+      "visible": [
+        "a",
+        "b"
+      ],
+      "open": [],
+      "edges": [
+        {
+          "id": "a->b",
+          "from": "a",
+          "to": "b",
+          "calls": [
+            "a1->b1",
+            "a2->b2"
+          ],
+          "inferred": false
+        }
+      ]
+    },
+    "layout": {
+      "width": 890,
+      "height": 240,
+      "boxes": [
+        {
+          "id": "a",
+          "x": 40,
+          "y": 104,
+          "w": 300,
+          "h": 96,
+          "open": false
+        },
+        {
+          "id": "b",
+          "x": 480,
+          "y": 104,
+          "w": 300,
+          "h": 96,
+          "open": false
+        }
+      ],
+      "routes": [
+        {
+          "edge": "a->b",
+          "points": [
+            [
+              340,
+              132
+            ],
+            [
+              480,
+              132
+            ]
+          ]
+        }
+      ]
+    }
+  }
+}
