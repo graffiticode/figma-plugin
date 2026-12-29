@@ -26,6 +26,9 @@
     .item-page { display: block; margin: 2px 0 6px 24px; width: calc(100% - 24px); padding: 4px; border: 1px solid #ddd; border-radius: 6px; font-size: 12px; }
     .empty { color: #999; font-style: italic; padding: 12px 0; text-align: center; }
     #status { margin-top: 12px; font-size: 12px; color: #666; min-height: 20px; }
+    .item-status { list-style: none; margin: 0 0 4px 24px; font-size: 11px; }
+    .dev { margin-top: 12px; padding: 8px; border: 1px dashed #f59e0b; border-radius: 6px; }
+    .dev textarea { width: 100%; height: 60px; font-family: ui-monospace, monospace; font-size: 11px; margin-bottom: 6px; }
     .error { color: #dc2626; }
     .success { color: #16a34a; }
   </style>
@@ -56,6 +59,19 @@
 
   <div id="status"></div>
 
+  <!-- DEV:start (removed from the release build by scripts/build-ui.mjs) -->
+  <div class="dev" id="dev-fixtures">
+    <label>Load fixture (dev build)</label>
+    <input type="text" id="fixture-item" value="fixture:demo" />
+    <input type="file" id="fixture-file" accept=".json,application/json" style="margin-bottom: 6px;" />
+    <textarea id="fixture-json" placeholder="or paste a compiled response ({data} or {data, errors})"></textarea>
+    <button id="fixture-load" class="small">Load fixture</button>
+  </div>
+  <!-- DEV:end -->
+
+  <script>
+/* @include watch.js */
+  </script>
   <script>
     const AUTH_URL = 'https://auth.graffiticode.org';
     const CONSOLE_API_URL = 'https://console.graffiticode.org/api';
@@ -76,7 +92,8 @@
     let items = []; // [{id, checked}]
     let storedApiKey = '';
     let pollTimer = null;
-    const lastDataJson = {}; // itemId -> json
+    const DEV = false; // set by scripts/build-ui.mjs
+    const itemStatus = {}; // itemId -> { kind, text }: each watched item's own status
     // itemId -> { pages: [{id, name}], selected }: a positioned board's pages, chosen by id for this FigJam page.
     const itemPages = {};
 
@@ -166,7 +183,8 @@
         cb.addEventListener('change', () => {
           items[idx].checked = cb.checked;
           if (!cb.checked) {
-            delete lastDataJson[item.id];
+            watcher.forget(item.id);
+            delete itemStatus[item.id];
             parent.postMessage({ pluginMessage: { type: 'remove-item-nodes', itemId: item.id } }, '*');
           }
           persistItems();
@@ -198,7 +216,8 @@
           confirmBtn.textContent = 'Delete';
           confirmBtn.addEventListener('click', () => {
             const removed = items.splice(idx, 1)[0];
-            delete lastDataJson[removed.id];
+            watcher.forget(removed.id);
+            delete itemStatus[removed.id];
             parent.postMessage({ pluginMessage: { type: 'remove-item-nodes', itemId: removed.id } }, '*');
             persistItems();
             renderItems();
@@ -217,6 +236,14 @@
         li.appendChild(label);
         li.appendChild(actions);
         itemsEl.appendChild(li);
+
+        const own = itemStatus[item.id];
+        if (own && own.kind === 'error') {
+          const row = document.createElement('li');
+          row.className = 'item-status error';
+          row.textContent = own.text;
+          itemsEl.appendChild(row);
+        }
 
         const choice = itemPages[item.id];
         if (choice && choice.pages.length > 1) {
@@ -322,62 +349,33 @@
       renderItems();
     }
 
-    // Compile/stored responses use the standard { data, errors } envelope, and
-    // the compiler may additionally wrap the value in a `_` node. Both wrappers
-    // can nest in either order ({ data: { _: board } } as well as { _: { data:
-    // board } }), so peel them until an unwrapped value remains, collecting any
-    // errors seen along the way. A payload with neither wrapper (legacy raw
-    // value) is used as the data model.
-    function isPlainObject(v) {
-      return v !== null && typeof v === 'object' && !Array.isArray(v);
-    }
-
-    function unwrapEnvelope(resp) {
-      let value = resp;
-      const errors = [];
-      for (let i = 0; i < 10 && isPlainObject(value); i++) {
-        // A renderable value is never a wrapper, even if it carries a `data`
-        // field of its own.
-        if (typeof value.type === 'string') break;
-        if ('data' in value || 'errors' in value) {
-          if (Array.isArray(value.errors)) { errors.push(...value.errors); }
-          value = value.data;
-          continue;
-        }
-        if ('_' in value && Object.keys(value).length === 1) {
-          value = value._;
-          continue;
-        }
-        break;
-      }
-      return { data: value, errors };
-    }
+    const watcher = createWatcher({
+      post: (msg) => parent.postMessage({ pluginMessage: msg }, '*'),
+      now: () => Date.now(),
+      report: (itemId, kind, text) => {
+        const before = itemStatus[itemId] && itemStatus[itemId].text;
+        itemStatus[itemId] = { kind, text };
+        status.className = kind === 'ok' ? 'success' : kind === 'error' ? 'error' : '';
+        status.textContent = text;
+        if (before !== text) renderItems();
+      },
+    });
 
     async function fetchAndDrawAll() {
       const apiKey = (storedApiKey || apiKeyInput.value.trim());
       const checked = items.filter(i => i.checked);
       if (checked.length === 0) return;
+      let token;
       try {
-        const token = await getIdToken(apiKey);
-        for (const item of checked) {
-          const raw = await getItemData(token, item.id);
-          const { data, errors } = unwrapEnvelope(raw);
-          if (errors.length > 0) {
-            const first = errors[0];
-            throw new Error((first && (first.message || first.str)) || 'Compile error for ' + item.id);
-          }
-          const source = data;
-          const json = JSON.stringify(source);
-          if (json !== lastDataJson[item.id]) {
-            lastDataJson[item.id] = json;
-            parent.postMessage({ pluginMessage: { type: 'draw', data: source, itemId: item.id } }, '*');
-          }
-        }
+        token = await getIdToken(apiKey);
       } catch (err) {
+        // Signing in is shared by every item: without it nothing can be watched.
         status.className = 'error';
         status.textContent = 'Error: ' + err.message;
         stopPolling();
+        return;
       }
+      await watcher.poll(checked.map(i => i.id), (id) => getItemData(token, id));
     }
 
     drawBtn.addEventListener('click', async () => {
@@ -399,7 +397,7 @@
       }
 
       // Watching again redraws, e.g. after switching to another FigJam page.
-      for (const id of Object.keys(lastDataJson)) delete lastDataJson[id];
+      watcher.reset();
       drawBtn.textContent = 'Stop';
       showClearDefault();
       renderItems();
@@ -427,6 +425,8 @@
         return;
       }
 
+      if (watcher.onMessage(msg)) return;
+
       if (msg.type === 'draw-complete') {
         status.className = 'success';
         status.textContent = 'Drew ' + msg.count + ' from ' + msg.itemId + (msg.note || '');
@@ -436,6 +436,32 @@
         stopPolling();
       }
     };
+
+    /* DEV:start (removed from the release build) */
+    // Dev build only: a compiled response goes through the same handler as a fetched one.
+    if (DEV) {
+      const fixtureItem = document.getElementById('fixture-item');
+      const fixtureFile = document.getElementById('fixture-file');
+      const fixtureJson = document.getElementById('fixture-json');
+      document.getElementById('fixture-load').addEventListener('click', async () => {
+        const id = fixtureItem.value.trim() || 'fixture:demo';
+        let text = fixtureJson.value.trim();
+        if (!text && fixtureFile.files && fixtureFile.files[0]) text = await fixtureFile.files[0].text();
+        if (!text) {
+          status.className = 'error';
+          status.textContent = 'Choose a fixture file or paste one.';
+          return;
+        }
+        let raw;
+        try { raw = JSON.parse(text); } catch (err) {
+          status.className = 'error';
+          status.textContent = 'Not JSON: ' + err.message;
+          return;
+        }
+        watcher.handleResponse(id, raw);
+      });
+    }
+    /* DEV:end */
   </script>
 </body>
 </html>

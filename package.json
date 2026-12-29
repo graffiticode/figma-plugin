@@ -4,8 +4,9 @@
   "private": true,
   "scripts": {
     "build": "npm run build:code && npm run build:ui",
+    "build:dev": "npm run build:code && node scripts/build-ui.mjs --dev",
     "build:code": "tsc --project tsconfig.json",
-    "build:ui": "cp src/ui.html dist/ui.html",
+    "build:ui": "node scripts/build-ui.mjs",
     "test": "npm run build && node --test test/*.test.mjs"
   },
   "devDependencies": {

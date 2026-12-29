@@ -1,0 +1,233 @@
+{
+  "data": {
+    "type": "software-view",
+    "version": 1,
+    "snapshot": {
+      "repo": "graffiticode/graffiticode",
+      "revision": "cd1941eb",
+      "time": "2026-12-29T10:00:00Z"
+    },
+    "nodes": [
+      {
+        "id": "a",
+        "kind": "module",
+        "name": "A",
+        "parent": null
+      },
+      {
+        "id": "a1",
+        "kind": "function",
+        "name": "first",
+        "parent": "a",
+        "source": {
+          "path": "src/a.ts",
+          "line": 1
+        }
+      },
+      {
+        "id": "a2",
+        "kind": "function",
+        "name": "second",
+        "parent": "a",
+        "source": {
+          "path": "src/a.ts",
+          "line": 9
+        }
+      },
+      {
+        "id": "b",
+        "kind": "module",
+        "name": "B",
+        "parent": null
+      },
+      {
+        "id": "b1",
+        "kind": "function",
+        "name": "third",
+        "parent": "b",
+        "source": {
+          "path": "src/b.ts",
+          "line": 3
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "a1->a2",
+        "from": "a1",
+        "to": "a2",
+        "inferred": false
+      },
+      {
+        "id": "a2->b1",
+        "from": "a2",
+        "to": "b1",
+        "inferred": false
+      },
+      {
+        "id": "b1->a1",
+        "from": "b1",
+        "to": "a1",
+        "inferred": true
+      }
+    ],
+    "view": {
+      "level": "FUNCTION",
+      "expand": [],
+      "show": [
+        "CALLS"
+      ],
+      "visible": [
+        "a",
+        "a1",
+        "a2",
+        "b",
+        "b1"
+      ],
+      "open": [
+        "a",
+        "b"
+      ],
+      "edges": [
+        {
+          "id": "a1->a2",
+          "from": "a1",
+          "to": "a2",
+          "calls": [
+            "a1->a2"
+          ],
+          "inferred": false
+        },
+        {
+          "id": "a2->b1",
+          "from": "a2",
+          "to": "b1",
+          "calls": [
+            "a2->b1"
+          ],
+          "inferred": false
+        },
+        {
+          "id": "b1->a1",
+          "from": "b1",
+          "to": "a1",
+          "calls": [
+            "b1->a1"
+          ],
+          "inferred": true
+        }
+      ]
+    },
+    "layout": {
+      "width": 890,
+      "height": 298,
+      "boxes": [
+        {
+          "id": "a",
+          "x": 40,
+          "y": 104,
+          "w": 300,
+          "h": 154,
+          "open": true
+        },
+        {
+          "id": "a1",
+          "x": 52,
+          "y": 160,
+          "w": 276,
+          "h": 40,
+          "open": false
+        },
+        {
+          "id": "a2",
+          "x": 52,
+          "y": 206,
+          "w": 276,
+          "h": 40,
+          "open": false
+        },
+        {
+          "id": "b",
+          "x": 480,
+          "y": 104,
+          "w": 300,
+          "h": 108,
+          "open": true
+        },
+        {
+          "id": "b1",
+          "x": 492,
+          "y": 160,
+          "w": 276,
+          "h": 40,
+          "open": false
+        }
+      ],
+      "routes": [
+        {
+          "edge": "a1->a2",
+          "points": [
+            [
+              328,
+              180
+            ],
+            [
+              364,
+              180
+            ],
+            [
+              364,
+              226
+            ],
+            [
+              328,
+              226
+            ]
+          ]
+        },
+        {
+          "edge": "a2->b1",
+          "points": [
+            [
+              328,
+              226
+            ],
+            [
+              390,
+              226
+            ],
+            [
+              390,
+              180
+            ],
+            [
+              492,
+              180
+            ]
+          ]
+        },
+        {
+          "edge": "b1->a1",
+          "points": [
+            [
+              768,
+              180
+            ],
+            [
+              804,
+              180
+            ],
+            [
+              804,
+              180
+            ],
+            [
+              328,
+              180
+            ]
+          ]
+        }
+      ]
+    }
+  }
+}

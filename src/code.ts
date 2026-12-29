@@ -878,6 +878,230 @@ async function drawBoard(data: any, itemId: string, page: Picked): Promise<numbe
   return created.length;
 }
 
+// --- Software views (L0189, Figma Design) ---
+//
+// A compiled `software-view` (graffiticode languages/l0189) is drawn into one top-level frame per
+// item: a header with the item, revision, time and scope; a child frame per laid-out module or
+// function, nested as the compiler laid them out; and an orthogonal vector per drawn edge, dashed
+// when inferred. Every box and route is the compiler's (`layout`, whole pixels, origin at the
+// frame's top left); the plugin lays out nothing.
+//
+// A redraw never destroys a valid frame: the replacement is built beside the current one, and
+// swapped in at its place only when it is complete and still the newest draw started for the
+// item. A failed or superseded draw deletes its replacement and leaves the current frame alone.
+
+const SV_FONTS: FontName[] = [
+  { family: 'Inter', style: 'Regular' },
+  { family: 'Inter', style: 'Medium' },
+  { family: 'Inter', style: 'Semi Bold' },
+];
+const SV_KIND = 'software-view';
+
+function isSoftwareView(data: any): boolean {
+  return !!data && data.type === SV_KIND && data.version === 1 && !!data.layout && Array.isArray(data.layout.boxes);
+}
+
+/** The item's current software-view frame on this page, if any. */
+function softwareFrameOf(itemId: string): FrameNode | null {
+  for (const n of figma.currentPage.children) {
+    if (n.type === 'FRAME' && n.getPluginData('itemId') === itemId && n.getPluginData('kind') === SV_KIND && !n.removed) {
+      return n as FrameNode;
+    }
+  }
+  return null;
+}
+
+/** The newest draw started for each item: an older one never replaces a newer one's frame. */
+const latestSeq: Record<string, number> = {};
+
+const rgb = (hex: string): RGB => hexToFigma(hex) as RGB;
+const solid = (hex: string): SolidPaint[] => [{ type: 'SOLID', color: rgb(hex) }];
+
+function svText(parent: FrameNode, made: SceneNode[], text: string, x: number, y: number, width: number,
+  size: number, style: string, color: string): TextNode {
+  const t = figma.createText();
+  made.push(t);
+  parent.appendChild(t);
+  t.fontName = { family: 'Inter', style };
+  t.fontSize = size;
+  t.characters = text;
+  t.fills = solid(color);
+  t.textAutoResize = 'HEIGHT';
+  t.resize(Math.max(1, width), t.height);
+  t.textTruncation = 'ENDING';
+  t.maxLines = 1;
+  t.x = x;
+  t.y = y;
+  return t;
+}
+
+function sourceLabel(n: any): string {
+  if (!n.source) return '';
+  return n.source.line !== undefined ? n.source.path + ':' + n.source.line : n.source.path;
+}
+
+function summaryOf(id: string, nodes: any[]): string {
+  const children = nodes.filter(n => n.parent === id);
+  const fns = children.filter(n => n.kind === 'function').length;
+  const mods = children.length - fns;
+  const parts: string[] = [];
+  if (fns) parts.push(fns + (fns === 1 ? ' function' : ' functions'));
+  if (mods) parts.push(mods + (mods === 1 ? ' module' : ' modules'));
+  return parts.join(', ') || 'empty';
+}
+
+/** Builds the whole frame for one software view. Throws on anything it cannot draw. */
+function buildSoftwareFrame(data: any, itemId: string, made: SceneNode[]): FrameNode {
+  const layout = data.layout;
+  const byId = new Map<string, any>(data.nodes.map((n: any) => [n.id, n]));
+  const drawn = new Map<string, any>((data.view.edges || []).map((e: any) => [e.id, e]));
+  const frame = figma.createFrame();
+  made.push(frame);
+  frame.name = 'Graffiticode · ' + (data.scope || data.snapshot.repo);
+  frame.resize(layout.width, layout.height);
+  frame.fills = solid('#F8FAFC');
+  frame.clipsContent = true;
+  tagNode(frame, itemId);
+  frame.setPluginData('kind', SV_KIND);
+
+  const s = data.snapshot;
+  svText(frame, made, data.scope || s.repo, 40, 20, layout.width - 80, 22, 'Semi Bold', '#0F172A');
+  svText(frame, made, s.repo + ' · revision ' + s.revision + ' · read ' + s.time + ' · item ' + itemId,
+    40, 58, layout.width - 80, 13, 'Regular', '#475569');
+
+  // Boxes, outermost first: each goes into the frame of its nearest laid-out ancestor.
+  const boxes = new Map<string, any>(layout.boxes.map((b: any) => [b.id, b]));
+  const frames = new Map<string, FrameNode>();
+  const parentBox = (n: any): any => {
+    for (let p = n.parent; p != null; p = byId.get(p) ? byId.get(p).parent : null) {
+      if (boxes.has(p)) return boxes.get(p);
+    }
+    return null;
+  };
+  for (const b of layout.boxes) {
+    const n = byId.get(b.id);
+    if (!n) throw new Error('Laid-out box "' + b.id + '" is not a node of the view');
+    const pb = parentBox(n);
+    const host = pb ? frames.get(pb.id) : frame;
+    if (!host) throw new Error('Box "' + b.id + '" is laid out before its owner');
+    const f = figma.createFrame();
+    made.push(f);
+    host.appendChild(f);
+    f.name = (n.kind === 'module' ? 'Module ' : 'Function ') + n.name;
+    f.x = b.x - (pb ? pb.x : 0);
+    f.y = b.y - (pb ? pb.y : 0);
+    f.resize(b.w, b.h);
+    f.clipsContent = true;
+    tagNode(f, itemId);
+    f.setPluginData('nodeId', n.id);
+    f.setPluginData('kind', n.kind);
+    if (n.kind === 'module') {
+      f.cornerRadius = 10;
+      f.fills = solid(b.open ? '#EEF2FF' : '#E0E7FF');
+      f.strokes = solid('#6366F1');
+      f.strokeWeight = 1;
+      svText(f, made, n.name, 12, 10, b.w - 24, 15, 'Semi Bold', '#1E1B4B');
+      const sub = n.role || sourceLabel(n);
+      if (sub) svText(f, made, sub, 12, 32, b.w - 24, 11, 'Regular', '#64748B');
+      if (!b.open) svText(f, made, summaryOf(n.id, data.nodes), 12, 62, b.w - 24, 11, 'Regular', '#64748B');
+    } else {
+      f.cornerRadius = 6;
+      f.fills = solid('#FFFFFF');
+      f.strokes = solid('#CBD5E1');
+      f.strokeWeight = 1;
+      svText(f, made, n.name, 10, 4, b.w - 20, 13, 'Medium', '#0F172A');
+      svText(f, made, sourceLabel(n), 10, 21, b.w - 20, 11, 'Regular', '#64748B');
+    }
+    frames.set(b.id, f);
+  }
+
+  // Edges on top, in the frame's coordinates.
+  for (const r of layout.routes) {
+    const edge = drawn.get(r.edge);
+    if (!edge) throw new Error('Route "' + r.edge + '" is not a drawn edge of the view');
+    const pts: { x: number; y: number }[] = r.points.map((p: number[]) => ({ x: p[0], y: p[1] }));
+    if (pts.length < 2) throw new Error('Route "' + r.edge + '" has fewer than two points');
+    const minX = Math.min(...pts.map(p => p.x));
+    const minY = Math.min(...pts.map(p => p.y));
+    const v = figma.createVector();
+    made.push(v);
+    frame.appendChild(v);
+    v.vectorNetwork = {
+      vertices: pts.map((p, i) => ({ x: p.x - minX, y: p.y - minY, strokeCap: i === pts.length - 1 ? 'ARROW_EQUILATERAL' : 'NONE' })),
+      segments: pts.slice(1).map((_, i) => ({ start: i, end: i + 1 })),
+      regions: [],
+    };
+    v.x = minX;
+    v.y = minY;
+    v.strokes = solid('#475569');
+    v.strokeWeight = 1.5;
+    v.dashPattern = edge.inferred ? [6, 4] : [];
+    v.name = 'Calls ' + edge.from + ' → ' + edge.to + (edge.inferred ? ' (inferred)' : '');
+    tagNode(v, itemId);
+    v.setPluginData('nodeId', edge.id);
+    v.setPluginData('kind', 'edge');
+    v.setPluginData('calls', JSON.stringify(edge.calls));
+  }
+  return frame;
+}
+
+function discard(made: SceneNode[]): void {
+  for (let i = made.length - 1; i >= 0; i--) {
+    const n = made[i];
+    if (n.removed) continue;
+    try { n.remove(); } catch { /* already detached */ }
+  }
+}
+
+/**
+ * Draws one software view for `itemId` as draw number `seq`. Reports `drawn`, `draw-failed` or
+ * `draw-superseded` for that number; the item's current frame is replaced only on `drawn`.
+ */
+async function drawSoftwareView(itemId: string, data: any, seq: number): Promise<void> {
+  latestSeq[itemId] = Math.max(latestSeq[itemId] || 0, seq);
+  const made: SceneNode[] = [];
+  const superseded = () => seq < (latestSeq[itemId] || 0);
+  try {
+    if (figma.editorType !== 'figma') throw new Error('Software views are drawn in Figma Design; open a Design file.');
+    // All at once: one wait per draw.
+    await Promise.all(SV_FONTS.map(f => figma.loadFontAsync(f).catch(() => {
+      throw new Error('Could not load the font ' + f.family + ' ' + f.style);
+    })));
+    if (superseded()) {
+      figma.ui.postMessage({ type: 'draw-superseded', itemId, seq });
+      return;
+    }
+    const old = softwareFrameOf(itemId);
+    const next = buildSoftwareFrame(data, itemId, made);
+    // Built beside the current frame (or at the viewport's centre), never over it.
+    if (old) {
+      next.x = old.x + old.width + 400;
+      next.y = old.y;
+    } else {
+      const c = (figma.viewport && (figma.viewport as any).center) || { x: 0, y: 0 };
+      next.x = Math.round(c.x - next.width / 2);
+      next.y = Math.round(c.y - next.height / 2);
+    }
+    if (superseded()) {
+      discard(made);
+      figma.ui.postMessage({ type: 'draw-superseded', itemId, seq });
+      return;
+    }
+    if (old) {
+      next.x = old.x;
+      next.y = old.y;
+      old.remove();
+    } else {
+      try { figma.viewport.scrollAndZoomIntoView([next]); } catch { /* not in a viewport */ }
+    }
+    const count = made.filter(n => n.type === 'FRAME').length - 1 + made.filter(n => n.type === 'VECTOR').length;
+    figma.ui.postMessage({ type: 'drawn', itemId, seq, count });
+  } catch (err) {
+    discard(made);
+    figma.ui.postMessage({ type: 'draw-failed', itemId, seq, message: err && (err as any).message ? String((err as any).message) : String(err) });
+  }
+}
+
 // --- Renderer registry ---
 
 type Renderer = (data: any, itemId: string, page: Picked) => Promise<number>;
@@ -927,6 +1151,10 @@ function postPages(itemId: string, page: Picked): void {
 }
 
 async function draw(itemId: string, data: any): Promise<void> {
+  if (figma.editorType !== 'figjam' && data && data.type === 'board') {
+    figma.ui.postMessage({ type: 'error', message: 'Boards are drawn in FigJam; open a FigJam file to draw ' + itemId + '.' });
+    return;
+  }
   const renderer = getRenderer(data);
   if (!renderer) {
     const keys = data && typeof data === 'object' ? Object.keys(data).join(', ') : typeof data;
@@ -986,6 +1214,8 @@ figma.ui.onmessage = async (msg: any) => {
     saveItems(msg.items || []);
   } else if (msg.type === 'remove-item-nodes') {
     removeNodesForItem(msg.itemId);
+  } else if (msg.type === 'draw' && isSoftwareView(msg.data)) {
+    await drawSoftwareView(msg.itemId, msg.data, Number(msg.seq) || 0);
   } else if (msg.type === 'draw') {
     lastData[msg.itemId] = msg.data;
     await draw(msg.itemId, msg.data);

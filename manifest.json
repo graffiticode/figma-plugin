@@ -4,7 +4,7 @@
   "api": "1.0.0",
   "main": "dist/code.js",
   "ui": "dist/ui.html",
-  "editorType": ["figjam"],
+  "editorType": ["figjam", "figma"],
   "networkAccess": {
     "allowedDomains": [
       "https://api.graffiticode.org",
