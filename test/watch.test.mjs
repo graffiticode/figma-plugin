@@ -9,7 +9,7 @@ import { test } from "node:test";
 import vm from "node:vm";
 import { fixture, loadPlugin } from "./figma-mock.mjs";
 
-const context = {};
+const context = { AbortController };
 vm.runInNewContext(readFileSync(new URL("../src/watch.js", import.meta.url), "utf8"), context);
 const { createWatcher } = context;
 
@@ -24,7 +24,12 @@ function harness() {
   const reports = [];
   const sent = [];
   let pending = Promise.resolve();
+  // Fake timers: a fetch's time limit runs out only when a test calls expire().
+  const timers = new Map();
+  let nextTimer = 0;
   const watcher = createWatcher({
+    setTimer: (fn, ms) => { timers.set(++nextTimer, { fn, ms }); return nextTimer; },
+    clearTimer: (id) => timers.delete(id),
     now: () => time,
     report: (itemId, kind, text) => reports.push({ itemId, kind, text }),
     post: (msg) => {
@@ -37,7 +42,8 @@ function harness() {
     },
   });
   const settle = () => pending;
-  return { plugin, watcher, reports, sent, settle, advance: (ms) => (time += ms) };
+  const expire = () => { const live = [...timers.values()]; timers.clear(); for (const t of live) t.fn(); };
+  return { plugin, watcher, reports, sent, settle, timers, expire, advance: (ms) => (time += ms) };
 }
 
 test("a draw that fails once is retried on a later poll with the same data, after its backoff", async () => {
@@ -167,4 +173,38 @@ test("the release UI has no fixture loader; the dev UI has one", () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("a fetch that never answers is given up after 20s: the item is polled again and draws", async () => {
+  const h = harness();
+  let signal;
+  const hung = h.watcher.pollItem("sv", (_id, s) => { signal = s; return new Promise(() => {}); });
+  assert.equal([...h.timers.values()][0].ms, 20000);
+  h.expire();
+  assert.equal(await hung, "fetch-error");
+  assert.ok(signal.aborted, "the hung request is aborted");
+  assert.match(h.reports.at(-1).text, /sv: no answer within 20s \(still watching\)/);
+  assert.equal(await h.watcher.pollItem("sv", async () => answer("task-path")), "sent");
+  await h.settle();
+  assert.equal(frames(h.plugin.figma.currentPage, "sv").length, 1);
+});
+
+test("an answer that comes after the time limit is ignored", async () => {
+  const h = harness();
+  let late;
+  const hung = h.watcher.pollItem("sv", () => new Promise((r) => (late = r)));
+  h.expire();
+  assert.equal(await hung, "fetch-error");
+  late(answer("task-path"));
+  await new Promise((r) => setImmediate(r));
+  await h.settle();
+  assert.equal(h.sent.length, 0);
+  assert.equal(frames(h.plugin.figma.currentPage, "sv").length, 0);
+});
+
+test("a fetch that answers in time clears its time limit", async () => {
+  const h = harness();
+  assert.equal(await h.watcher.pollItem("sv", async () => answer("task-path")), "sent");
+  assert.equal(await h.watcher.pollItem("other", async () => { throw new Error("offline"); }), "fetch-error");
+  assert.equal(h.timers.size, 0);
 });

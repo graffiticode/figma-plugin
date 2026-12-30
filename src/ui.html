@@ -295,12 +295,27 @@
       if (e.key === 'Enter') addBtn.click();
     });
 
+    // Sign-in requests get the same time limit as item fetches (src/watch.js), so a request that
+    // never answers cannot leave every poll waiting on it.
+    async function fetchWithTimeout(url, options, ms = 20000) {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), ms);
+      try {
+        return await fetch(url, { ...options, signal: ctl.signal });
+      } catch (err) {
+        if (ctl.signal.aborted) throw new Error('Signing in got no answer within ' + Math.round(ms / 1000) + 's');
+        throw err;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
     async function getIdToken(apiKey) {
       const now = Date.now();
       if (cachedToken && tokenExpiresAt > now + 5 * 60 * 1000) {
         return cachedToken;
       }
-      const authResp = await fetch(AUTH_URL + '/authenticate/api-key', {
+      const authResp = await fetchWithTimeout(AUTH_URL + '/authenticate/api-key', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token: apiKey }),
@@ -310,7 +325,7 @@
       if (authData.status !== 'success' || !authData.data?.firebaseCustomToken) {
         throw new Error('Authentication failed');
       }
-      const idResp = await fetch(
+      const idResp = await fetchWithTimeout(
         'https://identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=' + FIREBASE_API_KEY,
         {
           method: 'POST',
@@ -326,9 +341,10 @@
       return cachedToken;
     }
 
-    async function getItemData(token, itemId) {
+    async function getItemData(token, itemId, signal) {
       const query = `query GetItemData($id: String!) { itemData(id: $id) }`;
       const resp = await fetch(CONSOLE_API_URL, {
+        signal,
         method: 'POST',
         headers: { 'Authorization': token, 'Content-Type': 'application/json' },
         body: JSON.stringify({ query, variables: { id: itemId } }),
@@ -375,7 +391,7 @@
         stopPolling();
         return;
       }
-      await watcher.poll(checked.map(i => i.id), (id) => getItemData(token, id));
+      await watcher.poll(checked.map(i => i.id), (id, signal) => getItemData(token, id, signal));
     }
 
     drawBtn.addEventListener('click', async () => {
