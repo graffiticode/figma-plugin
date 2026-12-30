@@ -3,7 +3,9 @@
 //
 // Every watched item has its own state: one fetch at a time, its own last-drawn payload, its own
 // error. A compile error, or a failed fetch, for one item marks only that item and keeps its
-// drawing; every item keeps being polled.
+// drawing; every item keeps being polled. A fetch that has not answered within `fetchTimeout` is
+// aborted and counts as failed, so one request that never returns cannot stop an item's polling
+// while the UI still says it is watching; its answer, if it ever comes, is ignored.
 //
 // Software views (L0189): each draw carries a sequence number, and the sandbox answers `drawn`,
 // `draw-failed` or `draw-superseded` for it. A payload counts as drawn only on `drawn`. A failed
@@ -13,6 +15,7 @@
 (function (root) {
   const RETRY_BASE = 3000;
   const RETRY_MAX = 60000;
+  const FETCH_TIMEOUT = 20000;
 
   function isPlainObject(v) {
     return v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -51,8 +54,12 @@
   /**
    * post(msg): sends a message to the sandbox. now(): the time in ms.
    * report(itemId, kind, text): kind is 'ok', 'error' or 'info'.
+   * fetchTimeout: ms before an item's fetch is given up. setTimer/clearTimer: the timer functions
+   * (the globals by default).
    */
-  function createWatcher({ post, now, report }) {
+  function createWatcher({ post, now, report, fetchTimeout = FETCH_TIMEOUT, setTimer, clearTimer }) {
+    const startTimer = setTimer || ((fn, ms) => setTimeout(fn, ms));
+    const stopTimer = clearTimer || ((t) => clearTimeout(t));
     const states = {};
     let seq = 0;
     const stateOf = (id) => (states[id] = states[id] || { inFlight: false, drawnJson: null, legacyJson: null, pending: null, failed: null });
@@ -83,13 +90,32 @@
       return 'sent';
     }
 
+    /**
+     * fetchItem(itemId, signal), with a time limit: rejects after `fetchTimeout`, aborting the
+     * request through `signal` where AbortController exists.
+     */
+    function fetchWithin(itemId, fetchItem) {
+      const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      let timer;
+      const timeout = new Promise((_, reject) => {
+        timer = startTimer(() => {
+          // Rejected before the abort, so the race reports the timeout, not the abort's error.
+          reject(new Error('no answer within ' + Math.round(fetchTimeout / 1000) + 's'));
+          if (ctl) ctl.abort();
+        }, fetchTimeout);
+      });
+      const fetched = Promise.resolve().then(() => fetchItem(itemId, ctl ? ctl.signal : undefined));
+      fetched.catch(() => {}); // a late failure after the timeout is not unhandled
+      return Promise.race([fetched, timeout]).finally(() => stopTimer(timer));
+    }
+
     /** Polls one item, unless a fetch for it is already in flight. */
     async function pollItem(itemId, fetchItem) {
       const st = stateOf(itemId);
       if (st.inFlight) return 'skipped';
       st.inFlight = true;
       try {
-        return handleResponse(itemId, await fetchItem(itemId));
+        return handleResponse(itemId, await fetchWithin(itemId, fetchItem));
       } catch (err) {
         report(itemId, 'error', itemId + ': ' + (err && err.message ? err.message : String(err)) + ' (still watching)');
         return 'fetch-error';
