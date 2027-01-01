@@ -19,3 +19,16 @@ cargo run -q --example fixtures -- task-path task-path-moved function-level coll
 ```
 
 and write each entry to `software/<name>.json`.
+
+Four of them are **displays**: a program compiled with an input (contract §10), as the api answers
+`POST /compile {id, data: input}` for a frame, from the same test programs:
+
+| fixture | program | input |
+|---|---|---|
+| `task-path-display` | `task-path` | `{"view": "default"}` |
+| `task-path-open-storage` | `task-path` | `{"view": "default", "overrides": {"expand": ["lang", "storage"]}}` |
+| `task-path-moved-display` | `task-path-moved` | `{"view": "default"}` |
+| `task-path-pinned` | `task-path` | `{"view": "default", "pins": {"storage": [920, 400]}}` |
+
+To refresh them, compile each program with its input through `graffiticode_l0000::Compiler::compile(ast, input, …)`
+with `graffiticode_l0189::L0189` (as `examples/fixtures.rs` does with `{}`).

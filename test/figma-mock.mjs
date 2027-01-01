@@ -23,10 +23,30 @@ class Node {
     this.strokeWeight = 1;
     this.dashPattern = [];
     this.pluginData = {};
+    this.sharedPluginData = {};
+    this.figma = figma;
     if (figma) figma.currentPage.appendChild(this);
   }
   setPluginData(k, v) { this.pluginData[k] = v; }
   getPluginData(k) { return this.pluginData[k] ?? ""; }
+  setSharedPluginData(ns, k, v) { this.sharedPluginData[`${ns}/${k}`] = v; }
+  getSharedPluginData(ns, k) { return this.sharedPluginData[`${ns}/${k}`] ?? ""; }
+  /** Figma's clone (as Duplicate makes): new ids, the same plugin data, beside the original. */
+  clone() {
+    const copy = Object.create(Object.getPrototypeOf(this));
+    for (const [k, v] of Object.entries(this)) {
+      if (k === "children" || k === "parent" || k === "id") continue;
+      copy[k] = typeof v === "object" && v !== null && !Array.isArray(v) && k !== "figma" && k !== "text" ? { ...v } : v;
+    }
+    copy.id = `${nextId++}:1`;
+    copy.parent = null;
+    if (this.children) {
+      copy.children = [];
+      for (const c of this.children) copy.appendChild(c.clone());
+    }
+    if (this.parent) this.parent.appendChild(copy);
+    return copy;
+  }
   resize(w, h) { this.width = w; this.height = h; }
   resizeWithoutConstraints(w, h) { this.width = w; this.height = h; }
   remove() {
@@ -161,8 +181,10 @@ export function createFigma({ pages = ["Page 1"], editorType = "figjam", loadFon
 }
 
 /** Runs the built plugin against a fresh mock; `send` delivers one UI message and waits for it. */
-export function loadPlugin(options) {
-  const env = createFigma(options);
+export function loadPlugin(options = {}) {
+  // `reopen`: an earlier loadPlugin's result, to run the plugin again on the same document.
+  const env = options.reopen ? { ...options.reopen, messages: options.reopen.messages } : createFigma(options);
+  if (options.reopen) env.figma.ui.onmessage = null;
   const code = readFileSync(new URL("../dist/code.js", import.meta.url), "utf-8");
   vm.runInNewContext(code, { figma: env.figma, __html__: "", console });
   const send = (msg) => env.figma.ui.onmessage(msg);
