@@ -1,0 +1,312 @@
+{
+  "data": {
+    "type": "software-view",
+    "version": 1,
+    "snapshot": {
+      "repo": "graffiticode/graffiticode",
+      "revision": "cd1941eb",
+      "time": "2026-12-29T10:00:00Z"
+    },
+    "scope": "How a task reaches the interpreter",
+    "nodes": [
+      {
+        "id": "api",
+        "kind": "module",
+        "name": "Task API",
+        "parent": null,
+        "role": "HTTP routes",
+        "source": {
+          "path": "packages/api/src/routes"
+        }
+      },
+      {
+        "id": "post-task",
+        "kind": "function",
+        "name": "postTask",
+        "parent": "api",
+        "source": {
+          "path": "packages/api/src/routes/task.js",
+          "line": 20
+        }
+      },
+      {
+        "id": "get-data",
+        "kind": "function",
+        "name": "getData",
+        "parent": "api",
+        "source": {
+          "path": "packages/api/src/routes/data.js",
+          "line": 31
+        }
+      },
+      {
+        "id": "lang",
+        "kind": "module",
+        "name": "Language dispatch",
+        "parent": null
+      },
+      {
+        "id": "base-url",
+        "kind": "function",
+        "name": "getBaseUrlForLanguage",
+        "parent": "lang",
+        "source": {
+          "path": "packages/api/src/lang/base-url.js",
+          "line": 12
+        }
+      },
+      {
+        "id": "compile",
+        "kind": "function",
+        "name": "compile",
+        "parent": "lang",
+        "source": {
+          "path": "packages/api/src/lang/compile.js",
+          "line": 40
+        }
+      },
+      {
+        "id": "storage",
+        "kind": "module",
+        "name": "Task storage",
+        "parent": null
+      },
+      {
+        "id": "save-state",
+        "kind": "function",
+        "name": "saveState",
+        "parent": "storage",
+        "source": {
+          "path": "packages/api/src/storage.js",
+          "line": 48
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "post-task->save-state",
+        "from": "post-task",
+        "to": "save-state",
+        "inferred": false
+      },
+      {
+        "id": "get-data->base-url",
+        "from": "get-data",
+        "to": "base-url",
+        "inferred": false
+      },
+      {
+        "id": "get-data->compile",
+        "from": "get-data",
+        "to": "compile",
+        "inferred": false
+      },
+      {
+        "id": "compile->save-state",
+        "from": "compile",
+        "to": "save-state",
+        "inferred": true
+      }
+    ],
+    "view": {
+      "id": "default",
+      "overrides": {},
+      "pins": {},
+      "level": "MODULE",
+      "expand": [
+        "lang"
+      ],
+      "show": [
+        "CALLS"
+      ],
+      "visible": [
+        "api",
+        "lang",
+        "base-url",
+        "compile",
+        "storage"
+      ],
+      "open": [
+        "lang"
+      ],
+      "edges": [
+        {
+          "id": "api->storage",
+          "from": "api",
+          "to": "storage",
+          "calls": [
+            "post-task->save-state"
+          ],
+          "inferred": false
+        },
+        {
+          "id": "api->base-url",
+          "from": "api",
+          "to": "base-url",
+          "calls": [
+            "get-data->base-url"
+          ],
+          "inferred": false
+        },
+        {
+          "id": "api->compile",
+          "from": "api",
+          "to": "compile",
+          "calls": [
+            "get-data->compile"
+          ],
+          "inferred": false
+        },
+        {
+          "id": "compile->storage",
+          "from": "compile",
+          "to": "storage",
+          "calls": [
+            "compile->save-state"
+          ],
+          "inferred": true
+        }
+      ]
+    },
+    "layout": {
+      "width": 1330,
+      "height": 298,
+      "boxes": [
+        {
+          "id": "api",
+          "x": 40,
+          "y": 104,
+          "w": 300,
+          "h": 96,
+          "open": false
+        },
+        {
+          "id": "lang",
+          "x": 480,
+          "y": 104,
+          "w": 300,
+          "h": 154,
+          "open": true
+        },
+        {
+          "id": "base-url",
+          "x": 492,
+          "y": 160,
+          "w": 276,
+          "h": 40,
+          "open": false
+        },
+        {
+          "id": "compile",
+          "x": 492,
+          "y": 206,
+          "w": 276,
+          "h": 40,
+          "open": false
+        },
+        {
+          "id": "storage",
+          "x": 920,
+          "y": 104,
+          "w": 300,
+          "h": 96,
+          "open": false
+        }
+      ],
+      "routes": [
+        {
+          "edge": "api->storage",
+          "points": [
+            [
+              340,
+              122
+            ],
+            [
+              440,
+              122
+            ],
+            [
+              440,
+              94
+            ],
+            [
+              880,
+              94
+            ],
+            [
+              880,
+              122
+            ],
+            [
+              920,
+              122
+            ]
+          ]
+        },
+        {
+          "edge": "api->base-url",
+          "points": [
+            [
+              340,
+              132
+            ],
+            [
+              430,
+              132
+            ],
+            [
+              430,
+              180
+            ],
+            [
+              492,
+              180
+            ]
+          ]
+        },
+        {
+          "edge": "api->compile",
+          "points": [
+            [
+              340,
+              142
+            ],
+            [
+              420,
+              142
+            ],
+            [
+              420,
+              226
+            ],
+            [
+              492,
+              226
+            ]
+          ]
+        },
+        {
+          "edge": "compile->storage",
+          "points": [
+            [
+              768,
+              226
+            ],
+            [
+              860,
+              226
+            ],
+            [
+              860,
+              138
+            ],
+            [
+              920,
+              138
+            ]
+          ]
+        }
+      ]
+    }
+  }
+}

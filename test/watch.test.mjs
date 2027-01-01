@@ -105,13 +105,14 @@ test("a compile error marks only its item, keeps its drawing and the watch; the 
   // a: the error is reported for a, and its frame is untouched.
   assert.ok(h.reports.some((r) => r.itemId === "a" && r.kind === "error" && /missing/.test(r.text)));
   assert.deepEqual(frames(figma.currentPage, "a"), [a1]);
-  // b kept updating.
-  assert.notEqual(frames(figma.currentPage, "b")[0], b1);
+  // b kept updating (in place: the same frame, now at function level).
+  const boxIds = (f) => f.findAll((n) => n.getPluginData("kind") === "function").map((n) => n.getPluginData("nodeId")).sort();
+  assert.deepEqual(frames(figma.currentPage, "b"), [b1]);
+  assert.deepEqual(boxIds(b1), answer("function-level").data.layout.boxes.map((b) => b.id).filter((id) => answer("function-level").data.nodes.find((n) => n.id === id).kind === "function").sort());
   await h.watcher.poll(["a", "b"], fetch);
   await h.settle();
   const [a3] = frames(figma.currentPage, "a");
-  assert.notEqual(a3, a1);
-  assert.ok(a1.removed);
+  assert.equal(a3, a1);
   assert.equal(a3.findAll((n) => n.getPluginData("nodeId") === "save-state")[0].parent.getPluginData("nodeId"), "store");
 });
 

@@ -43,10 +43,13 @@ An L0186 board has one or more pages. The plugin API cannot create pages in FigJ
 
 A `software-view` (L0189) is drawn into one top-level frame per item: a header (scope, repository, revision, read time, item id), a frame per laid-out module and function (nested as compiled, each tagged with plugin data `nodeId`), and a vector per drawn call, dashed when inferred. The compiler lays out everything; the plugin draws the boxes and routes as given.
 
-- **A redraw never destroys a valid frame.** The new frame is built beside the current one and swapped into its place only when it is complete. If drawing fails (a font that won't load, anything else), the partial frame is deleted and the current one kept.
+- **Frames are bound.** Each frame has its own id (kept in the frame), and the Graffiticode console keeps its view, pins and what the plugin last drew. A duplicated frame gets its own id and is watched on its own.
+- **Redraws update in place.** Boxes and calls are matched by id: ones that remain are updated, new ones added, and only the plugin's own layers that are gone are removed. Your notes and drawings are never touched; a note inside a box that goes away is moved into the frame, where it was. If drawing fails (a font that won't load, anything else), nothing the draw made is left and the frame stays as it was.
+- **Moved modules stay put.** Drag a top-level module and the plugin reports its place; the next display lays out around it.
 - **Newest draw wins.** Each draw has a sequence number; an older draw finishing late is discarded.
-- **Failures are retried.** A payload counts as drawn only when the sandbox says so (`drawn`). After a failure the same payload is retried on later polls, backing off from 3s to once a minute, with the error and the try count shown.
-- **Errors are per item.** A compile error or a failed fetch for one item is shown for that item, its drawing is kept, and every item keeps being watched.
+- **Failures are retried.** A display counts as drawn only when the sandbox says so. After a failure the same display is retried on later polls, backing off from 3s to once a minute, with the error and the try count shown. What was drawn (or the error) is reported to the console after each draw.
+- **Errors are per item.** A failed fetch for one item is shown for that item, its drawing is kept, and every item keeps being watched.
+- **Refresh** fetches and draws every checked item once, whether or not you are watching.
 
 ### Dev builds and fixtures
 

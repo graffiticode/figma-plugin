@@ -55,7 +55,10 @@
   </div>
   <ul id="items" class="items"></ul>
 
-  <button id="draw-btn" class="full">Watch</button>
+  <div style="display: flex; gap: 6px;">
+    <button id="draw-btn" class="full">Watch</button>
+    <button id="refresh-btn" class="small" title="Fetch and draw every checked item once">Refresh</button>
+  </div>
 
   <div id="status"></div>
 
@@ -355,6 +358,35 @@
       return JSON.parse(result.data.itemData);
     }
 
+    // L0189 frames (R1): each bound frame's display, and what the plugin drew of it.
+    async function consoleQuery(token, query, variables, signal) {
+      const resp = await fetch(CONSOLE_API_URL, {
+        signal,
+        method: 'POST',
+        headers: { 'Authorization': token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query, variables }),
+      });
+      if (!resp.ok) throw new Error('The console answered ' + resp.status);
+      const result = await resp.json();
+      if (result.errors?.length > 0) throw new Error(result.errors[0].message);
+      return result.data;
+    }
+
+    async function getFrame(token, itemId, frameId, signal) {
+      const data = await consoleQuery(token,
+        `query Frame($i: String!, $f: String!) { softwareFrame(itemId: $i, frameId: $f) { viewId taskId displayVersion state data error } }`,
+        { i: itemId, f: frameId }, signal);
+      return data.softwareFrame;
+    }
+
+    async function acknowledgeFrame(token, itemId, frameId, ack, signal) {
+      const data = await consoleQuery(token,
+        `mutation Ack($i: String!, $f: String!, $v: String!, $t: String!, $d: Int!, $e: String, $k: String, $n: String, $p: String) {
+          acknowledgeFrame(itemId: $i, frameId: $f, viewId: $v, taskId: $t, displayVersion: $d, error: $e, fileKey: $k, nodeId: $n, pins: $p) { state pinsApplied } }`,
+        { i: itemId, f: frameId, v: ack.viewId, t: ack.taskId, d: ack.displayVersion, e: ack.error, k: ack.fileKey, n: ack.nodeId, p: ack.pins ? JSON.stringify(ack.pins) : null }, signal);
+      return data.acknowledgeFrame;
+    }
+
     function stopPolling() {
       if (pollTimer) {
         clearInterval(pollTimer);
@@ -391,8 +423,33 @@
         stopPolling();
         return;
       }
-      await watcher.poll(checked.map(i => i.id), (id, signal) => getItemData(token, id, signal));
+      await watcher.poll(checked.map(i => i.id), {
+        fetchItem: (id, signal) => getItemData(token, id, signal),
+        fetchFrame: (id, frameId, signal) => getFrame(token, id, frameId, signal),
+        acknowledge: (id, frameId, ack) => acknowledgeFrame(token, id, frameId, ack),
+      });
     }
+
+    // One fetch and draw of every checked item, watching or not.
+    const refreshBtn = document.getElementById('refresh-btn');
+    refreshBtn.addEventListener('click', async () => {
+      if (!storedApiKey) {
+        status.className = 'error';
+        status.textContent = 'Set an API key first.';
+        return;
+      }
+      if (items.filter(i => i.checked).length === 0) {
+        status.className = 'error';
+        status.textContent = 'Check at least one item to refresh.';
+        return;
+      }
+      refreshBtn.disabled = true;
+      try {
+        await fetchAndDrawAll();
+      } finally {
+        refreshBtn.disabled = false;
+      }
+    });
 
     drawBtn.addEventListener('click', async () => {
       if (pollTimer) {

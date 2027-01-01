@@ -45,22 +45,26 @@ test("a software view is one frame: its header, a frame per laid-out box, a vect
   }
 });
 
-test("a redraw replaces the frame in place; a moved function keeps its node id under its new owner", async () => {
+test("a redraw reconciles in place: the same frame and nodes; a moved function keeps its node under its new owner", async () => {
   const { figma, send } = design();
-  await send({ type: "draw", itemId: "sv", data: view("task-path"), seq: 1 });
+  await send({ type: "draw", itemId: "sv", data: view("task-path-open-storage"), seq: 1 });
   const [first] = frames(figma.currentPage, "sv");
   first.x = 500;
   first.y = -120;
-  await send({ type: "draw", itemId: "sv", data: view("task-path-moved"), seq: 2 });
-  const all = frames(figma.currentPage, "sv");
-  assert.equal(all.length, 1);
-  const [next] = all;
-  assert.notEqual(next, first);
-  assert.ok(first.removed);
-  assert.deepEqual([next.x, next.y], [500, -120]);
-  const [moved] = byNode(next, "save-state");
+  const [fn] = byNode(first, "save-state");
+  assert.equal(fn.parent.getPluginData("nodeId"), "storage");
+  await send({ type: "draw", itemId: "sv", data: view("task-path-moved-display"), seq: 2 });
+  assert.deepEqual(frames(figma.currentPage, "sv"), [first]);
+  assert.deepEqual([first.x, first.y], [500, -120]);
+  const [moved] = byNode(first, "save-state");
+  assert.equal(moved, fn);
   assert.equal(moved.parent.getPluginData("nodeId"), "store");
   assert.ok(texts(moved).includes("packages/api/src/workflow-store.js:9"));
+  // Exactly the new view's boxes and edges, each once.
+  const d = view("task-path-moved-display");
+  const ids = (kind) => first.findAll((n) => n.getPluginData("itemId") === "sv" && (kind === "edge" ? n.getPluginData("kind") === "edge" : n.type === "FRAME")).map((n) => n.getPluginData("nodeId")).sort();
+  assert.deepEqual(ids("box"), d.layout.boxes.map((b) => b.id).sort());
+  assert.deepEqual(ids("edge"), d.layout.routes.map((r) => r.edge).sort());
 });
 
 test("a renderer failure partway leaves the current frame intact and nothing else drawn", async () => {

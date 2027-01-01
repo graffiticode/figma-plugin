@@ -880,15 +880,31 @@ async function drawBoard(data: any, itemId: string, page: Picked): Promise<numbe
 
 // --- Software views (L0189, Figma Design) ---
 //
-// A compiled `software-view` (graffiticode languages/l0189) is drawn into one top-level frame per
-// item: a header with the item, revision, time and scope; a child frame per laid-out module or
-// function, nested as the compiler laid them out; and an orthogonal vector per drawn edge, dashed
-// when inferred. Every box and route is the compiler's (`layout`, whole pixels, origin at the
-// frame's top left); the plugin lays out nothing.
+// A compiled `software-view` (graffiticode languages/l0189) is drawn into a top-level frame: a
+// header with the item, revision, time and scope; a child frame per laid-out module or function,
+// nested as the compiler laid them out; and an orthogonal vector per drawn edge, dashed when
+// inferred. Every box and route is the compiler's (`layout`, whole pixels, origin at the frame's
+// top left); the plugin lays out nothing.
 //
-// A redraw never destroys a valid frame: the replacement is built beside the current one, and
-// swapped in at its place only when it is complete and still the newest draw started for the
-// item. A failed or superseded draw deletes its replacement and leaves the current frame alone.
+// Frames are bound (R1, plan decision 3). Each frame carries a UUID in its shared plugin data
+// (`graffiticode` / `frameId`), with the node id it was bound at (`boundNodeId`). The app keeps one
+// record per (item, frame UUID): its view, overrides, pins and acknowledgment. A duplicated frame
+// inherits the UUID but not the node id, so it is given a fresh one and never shares the
+// original's record. An item may have several frames on a page, each watched on its own.
+//
+// A redraw reconciles by logical id instead of replacing the frame. Plugin-made nodes are tagged
+// (`itemId`, and `nodeId` for boxes and edges, `part` for texts); a box or edge that remains is
+// updated in place (text, size, owner), a new one is created, and only tagged nodes that are gone
+// are removed. Untagged layers (the user's notes and drawings) are never touched: those inside a
+// box that goes away are moved up into the frame, where they were. A draw creates every new node
+// first, and a failure there deletes them and leaves the frame as it was; the updates that follow
+// only set properties, and a redraw converges if one is interrupted.
+//
+// Manual positions: each top-level module box records where it was last placed (`applied`). One
+// that the user has moved is kept where the user put it and reported as a pin (frame
+// coordinates), in the draw's answer and in answer to a `moves` check between draws. The app
+// saves the pin and the next display lays out around it, placing the box at the pin, so the
+// frame settles after one round. Positions the plugin applied itself are never reported.
 
 const SV_FONTS: FontName[] = [
   { family: 'Inter', style: 'Regular' },
@@ -896,44 +912,73 @@ const SV_FONTS: FontName[] = [
   { family: 'Inter', style: 'Semi Bold' },
 ];
 const SV_KIND = 'software-view';
+const SV_NS = 'graffiticode';
 
 function isSoftwareView(data: any): boolean {
   return !!data && data.type === SV_KIND && data.version === 1 && !!data.layout && Array.isArray(data.layout.boxes);
 }
 
-/** The item's current software-view frame on this page, if any. */
-function softwareFrameOf(itemId: string): FrameNode | null {
-  for (const n of figma.currentPage.children) {
-    if (n.type === 'FRAME' && n.getPluginData('itemId') === itemId && n.getPluginData('kind') === SV_KIND && !n.removed) {
-      return n as FrameNode;
+/** The item's software-view frames on this page. */
+function softwareFramesOf(itemId: string): FrameNode[] {
+  return figma.currentPage.children.filter(n =>
+    n.type === 'FRAME' && !n.removed && n.getPluginData('itemId') === itemId && n.getPluginData('kind') === SV_KIND) as FrameNode[];
+}
+
+function newFrameId(): string {
+  const hex = '0123456789abcdef';
+  let s = '';
+  for (let i = 0; i < 32; i++) {
+    let d = Math.floor(Math.random() * 16);
+    if (i === 12) d = 4;
+    if (i === 16) d = (d & 3) | 8;
+    s += hex[d];
+    if (i === 7 || i === 11 || i === 15 || i === 19) s += '-';
+  }
+  return s;
+}
+
+function bind(frame: FrameNode, frameId: string): void {
+  frame.setSharedPluginData(SV_NS, 'frameId', frameId);
+  frame.setSharedPluginData(SV_NS, 'boundNodeId', frame.id);
+}
+
+/** An id for a frame not drawn yet, kept until it is, so repeated asks bind one record. */
+const unbornFrame: Record<string, string> = {};
+
+/**
+ * The item's frames on this page, by UUID, after giving a copy (a frame whose node id is not the
+ * one it was bound at, or a second frame with the same UUID) a fresh one. With none, the id the
+ * next draw will create a frame under. `existing` says whether any frame is on the page.
+ */
+function bindFrames(itemId: string): { frameIds: string[]; existing: boolean } {
+  const seen: Record<string, boolean> = {};
+  const frameIds: string[] = [];
+  for (const f of softwareFramesOf(itemId)) {
+    let id = f.getSharedPluginData(SV_NS, 'frameId');
+    if (!id || f.getSharedPluginData(SV_NS, 'boundNodeId') !== f.id || seen[id]) {
+      id = newFrameId();
+      bind(f, id);
     }
+    seen[id] = true;
+    frameIds.push(id);
+  }
+  if (frameIds.length) return { frameIds, existing: true };
+  unbornFrame[itemId] = unbornFrame[itemId] || newFrameId();
+  return { frameIds: [unbornFrame[itemId]], existing: false };
+}
+
+function frameById(itemId: string, frameId: string): FrameNode | null {
+  for (const f of softwareFramesOf(itemId)) {
+    if (f.getSharedPluginData(SV_NS, 'frameId') === frameId && f.getSharedPluginData(SV_NS, 'boundNodeId') === f.id) return f;
   }
   return null;
 }
 
-/** The newest draw started for each item: an older one never replaces a newer one's frame. */
+/** The newest draw started for each frame: an older one never overwrites a newer one. */
 const latestSeq: Record<string, number> = {};
 
 const rgb = (hex: string): RGB => hexToFigma(hex) as RGB;
 const solid = (hex: string): SolidPaint[] => [{ type: 'SOLID', color: rgb(hex) }];
-
-function svText(parent: FrameNode, made: SceneNode[], text: string, x: number, y: number, width: number,
-  size: number, style: string, color: string): TextNode {
-  const t = figma.createText();
-  made.push(t);
-  parent.appendChild(t);
-  t.fontName = { family: 'Inter', style };
-  t.fontSize = size;
-  t.characters = text;
-  t.fills = solid(color);
-  t.textAutoResize = 'HEIGHT';
-  t.resize(Math.max(1, width), t.height);
-  t.textTruncation = 'ENDING';
-  t.maxLines = 1;
-  t.x = x;
-  t.y = y;
-  return t;
-}
 
 function sourceLabel(n: any): string {
   if (!n.source) return '';
@@ -950,82 +995,236 @@ function summaryOf(id: string, nodes: any[]): string {
   return parts.join(', ') || 'empty';
 }
 
-/** Builds the whole frame for one software view. Throws on anything it cannot draw. */
-function buildSoftwareFrame(data: any, itemId: string, made: SceneNode[]): FrameNode {
+/** A text the plugin draws: where it goes and what it says. */
+type TextSpec = { owner: string; part: string; text: string; x: number; y: number; width: number; size: number; style: string; color: string };
+
+/**
+ * Everything one software view draws, checked before the canvas is touched. Throws on anything
+ * it cannot draw.
+ */
+function planSoftwareView(data: any, itemId: string) {
   const layout = data.layout;
   const byId = new Map<string, any>(data.nodes.map((n: any) => [n.id, n]));
   const drawn = new Map<string, any>((data.view.edges || []).map((e: any) => [e.id, e]));
-  const frame = figma.createFrame();
-  made.push(frame);
-  frame.name = 'Graffiticode · ' + (data.scope || data.snapshot.repo);
-  frame.resize(layout.width, layout.height);
-  frame.fills = solid('#F8FAFC');
-  frame.clipsContent = true;
-  tagNode(frame, itemId);
-  frame.setPluginData('kind', SV_KIND);
-
-  const s = data.snapshot;
-  svText(frame, made, data.scope || s.repo, 40, 20, layout.width - 80, 22, 'Semi Bold', '#0F172A');
-  svText(frame, made, s.repo + ' · revision ' + s.revision + ' · read ' + s.time + ' · item ' + itemId,
-    40, 58, layout.width - 80, 13, 'Regular', '#475569');
-
-  // Boxes, outermost first: each goes into the frame of its nearest laid-out ancestor.
   const boxes = new Map<string, any>(layout.boxes.map((b: any) => [b.id, b]));
-  const frames = new Map<string, FrameNode>();
   const parentBox = (n: any): any => {
     for (let p = n.parent; p != null; p = byId.get(p) ? byId.get(p).parent : null) {
       if (boxes.has(p)) return boxes.get(p);
     }
     return null;
   };
-  for (const b of layout.boxes) {
+  const s = data.snapshot;
+  const texts: TextSpec[] = [
+    { owner: '', part: 'title', text: data.scope || s.repo, x: 40, y: 20, width: layout.width - 80, size: 22, style: 'Semi Bold', color: '#0F172A' },
+    { owner: '', part: 'meta', text: s.repo + ' · revision ' + s.revision + ' · read ' + s.time + ' · item ' + itemId,
+      x: 40, y: 58, width: layout.width - 80, size: 13, style: 'Regular', color: '#475569' },
+  ];
+  const placed: Record<string, boolean> = {};
+  const plannedBoxes = layout.boxes.map((b: any) => {
     const n = byId.get(b.id);
     if (!n) throw new Error('Laid-out box "' + b.id + '" is not a node of the view');
     const pb = parentBox(n);
-    const host = pb ? frames.get(pb.id) : frame;
-    if (!host) throw new Error('Box "' + b.id + '" is laid out before its owner');
-    const f = figma.createFrame();
-    made.push(f);
-    host.appendChild(f);
+    if (pb && !placed[pb.id]) throw new Error('Box "' + b.id + '" is laid out before its owner');
+    placed[b.id] = true;
+    if (n.kind === 'module') {
+      texts.push({ owner: n.id, part: 'name', text: n.name, x: 12, y: 10, width: b.w - 24, size: 15, style: 'Semi Bold', color: '#1E1B4B' });
+      const sub = n.role || sourceLabel(n);
+      if (sub) texts.push({ owner: n.id, part: 'sub', text: sub, x: 12, y: 32, width: b.w - 24, size: 11, style: 'Regular', color: '#64748B' });
+      if (!b.open) texts.push({ owner: n.id, part: 'summary', text: summaryOf(n.id, data.nodes), x: 12, y: 62, width: b.w - 24, size: 11, style: 'Regular', color: '#64748B' });
+    } else {
+      texts.push({ owner: n.id, part: 'name', text: n.name, x: 10, y: 4, width: b.w - 20, size: 13, style: 'Medium', color: '#0F172A' });
+      texts.push({ owner: n.id, part: 'source', text: sourceLabel(n), x: 10, y: 21, width: b.w - 20, size: 11, style: 'Regular', color: '#64748B' });
+    }
+    return { box: b, node: n, host: pb ? pb.id : '', topLevel: n.kind === 'module' && n.parent == null };
+  });
+  const routes: { edge: any; pts: { x: number; y: number }[] }[] = layout.routes.map((r: any) => {
+    const edge = drawn.get(r.edge);
+    if (!edge) throw new Error('Route "' + r.edge + '" is not a drawn edge of the view');
+    const pts: { x: number; y: number }[] = r.points.map((p: number[]) => ({ x: p[0], y: p[1] }));
+    if (pts.length < 2) throw new Error('Route "' + r.edge + '" has fewer than two points');
+    return { edge, pts };
+  });
+  return { boxes: plannedBoxes, routes, texts, pins: (data.view && data.view.pins) || {} };
+}
+
+/** The contract's pin rounding (§10): whole pixels, halves away from zero, at least 10. */
+const pinCoord = (v: number): number => Math.max(10, v < 0 ? -Math.round(-v) : Math.round(v));
+
+function appliedOf(f: SceneNode): [number, number] | null {
+  const a = f.getPluginData('applied');
+  if (!a) return null;
+  const [x, y] = a.split(',').map(Number);
+  return Number.isFinite(x) && Number.isFinite(y) ? [x, y] : null;
+}
+
+function movedByUser(f: SceneNode): boolean {
+  const a = appliedOf(f);
+  return !!a && (Math.abs(f.x - a[0]) > 0.5 || Math.abs(f.y - a[1]) > 0.5);
+}
+
+/** The tagged nodes of an item inside one frame, by what they stand for. */
+function inventory(frame: FrameNode | null, itemId: string) {
+  const boxes = new Map<string, FrameNode>();
+  const edges = new Map<string, VectorNode>();
+  const texts = new Map<string, TextNode>();
+  if (!frame) return { boxes, edges, texts };
+  for (const n of frame.findAll(x => x.getPluginData('itemId') === itemId)) {
+    const kind = n.getPluginData('kind');
+    if (n.type === 'FRAME' && (kind === 'module' || kind === 'function')) boxes.set(n.getPluginData('nodeId'), n as FrameNode);
+    else if (n.type === 'VECTOR' && kind === 'edge') edges.set(n.getPluginData('nodeId'), n as VectorNode);
+    else if (n.type === 'TEXT' && n.getPluginData('part')) {
+      const owner = n.parent && n.parent !== frame ? (n.parent as SceneNode).getPluginData('nodeId') : '';
+      texts.set(owner + ':' + n.getPluginData('part'), n as TextNode);
+    }
+  }
+  return { boxes, edges, texts };
+}
+
+/** Top-level module boxes the user has moved, as pins in frame coordinates. */
+function movedPins(frame: FrameNode, itemId: string): Record<string, [number, number]> {
+  const pins: Record<string, [number, number]> = {};
+  for (const f of frame.children) {
+    if (f.type === 'FRAME' && f.getPluginData('itemId') === itemId && f.getPluginData('top') === '1' && movedByUser(f)) {
+      pins[f.getPluginData('nodeId')] = [f.x, f.y];
+    }
+  }
+  return pins;
+}
+
+function discard(made: SceneNode[]): void {
+  for (let i = made.length - 1; i >= 0; i--) {
+    const n = made[i];
+    if (n.removed) continue;
+    try { n.remove(); } catch { /* already detached */ }
+  }
+}
+
+function moveInto(child: SceneNode, target: FrameNode): void {
+  const a = child.absoluteBoundingBox;
+  const t = target.absoluteBoundingBox;
+  target.appendChild(child);
+  if (a && t) {
+    child.x = a.x - t.x;
+    child.y = a.y - t.y;
+  }
+}
+
+/**
+ * Reconciles one frame with a software view. Returns the frame, the number of boxes and edges,
+ * and the pins of boxes the user moved (kept where the user put them).
+ */
+function reconcileSoftwareView(data: any, itemId: string, frameId: string, existing: FrameNode | null,
+  made: SceneNode[]): { frame: FrameNode; count: number; pins: Record<string, [number, number]> } {
+  const plan = planSoftwareView(data, itemId);
+  // An R0 frame, drawn before frames were reconciled, has untagged texts of its own: rebuilt.
+  const legacy = existing && existing.getPluginData('reconciled') !== '1' ? [...existing.children] : [];
+  const have = inventory(legacy.length ? null : existing, itemId);
+
+  // 1. Create what is missing. Nothing existing is touched until all of it exists.
+  let frame = existing;
+  if (!frame) {
+    frame = figma.createFrame();
+    made.push(frame);
+  }
+  const boxes = new Map<string, FrameNode>();
+  for (const p of plan.boxes) {
+    let f = have.boxes.get(p.node.id);
+    if (!f || f.getPluginData('kind') !== p.node.kind) {
+      f = figma.createFrame();
+      made.push(f);
+    }
+    boxes.set(p.node.id, f);
+  }
+  const texts = new Map<string, TextNode>();
+  for (const t of plan.texts) {
+    const key = t.owner + ':' + t.part;
+    let n = have.texts.get(key);
+    if (!n) {
+      n = figma.createText();
+      made.push(n);
+    }
+    texts.set(key, n);
+  }
+  const edges = new Map<string, VectorNode>();
+  for (const r of plan.routes) {
+    let v = have.edges.get(r.edge.id);
+    if (!v) {
+      v = figma.createVector();
+      made.push(v);
+    }
+    edges.set(r.edge.id, v);
+  }
+
+  // 2. Apply: properties, owners and places.
+  const layout = data.layout;
+  frame.name = 'Graffiticode · ' + (data.scope || data.snapshot.repo);
+  frame.resize(layout.width, layout.height);
+  frame.fills = solid('#F8FAFC');
+  frame.clipsContent = true;
+  tagNode(frame, itemId);
+  frame.setPluginData('kind', SV_KIND);
+  for (const n of legacy) {
+    if (!n.removed) n.remove();
+  }
+  const pins: Record<string, [number, number]> = {};
+  for (const p of plan.boxes) {
+    const b = p.box;
+    const n = p.node;
+    const f = boxes.get(n.id)!;
+    const host = p.host ? boxes.get(p.host)! : frame;
+    const hostBox = p.host ? plan.boxes.find((q: any) => q.node.id === p.host).box : null;
+    if (f.parent !== host) host.appendChild(f);
     f.name = (n.kind === 'module' ? 'Module ' : 'Function ') + n.name;
-    f.x = b.x - (pb ? pb.x : 0);
-    f.y = b.y - (pb ? pb.y : 0);
+    let x = b.x - (hostBox ? hostBox.x : 0);
+    let y = b.y - (hostBox ? hostBox.y : 0);
+    if (p.topLevel && have.boxes.get(n.id) === f && movedByUser(f)) {
+      const pin = plan.pins[n.id];
+      if (pin && pin[0] === pinCoord(f.x) && pin[1] === pinCoord(f.y)) {
+        // The display already pins it where the user put it.
+      } else {
+        x = f.x;
+        y = f.y;
+        pins[n.id] = [f.x, f.y];
+      }
+    }
+    f.x = x;
+    f.y = y;
+    if (!pins[n.id]) f.setPluginData('applied', x + ',' + y);
     f.resize(b.w, b.h);
     f.clipsContent = true;
     tagNode(f, itemId);
     f.setPluginData('nodeId', n.id);
     f.setPluginData('kind', n.kind);
-    if (n.kind === 'module') {
-      f.cornerRadius = 10;
-      f.fills = solid(b.open ? '#EEF2FF' : '#E0E7FF');
-      f.strokes = solid('#6366F1');
-      f.strokeWeight = 1;
-      svText(f, made, n.name, 12, 10, b.w - 24, 15, 'Semi Bold', '#1E1B4B');
-      const sub = n.role || sourceLabel(n);
-      if (sub) svText(f, made, sub, 12, 32, b.w - 24, 11, 'Regular', '#64748B');
-      if (!b.open) svText(f, made, summaryOf(n.id, data.nodes), 12, 62, b.w - 24, 11, 'Regular', '#64748B');
-    } else {
-      f.cornerRadius = 6;
-      f.fills = solid('#FFFFFF');
-      f.strokes = solid('#CBD5E1');
-      f.strokeWeight = 1;
-      svText(f, made, n.name, 10, 4, b.w - 20, 13, 'Medium', '#0F172A');
-      svText(f, made, sourceLabel(n), 10, 21, b.w - 20, 11, 'Regular', '#64748B');
-    }
-    frames.set(b.id, f);
+    f.setPluginData('top', p.topLevel ? '1' : '');
+    f.cornerRadius = n.kind === 'module' ? 10 : 6;
+    f.fills = solid(n.kind === 'module' ? (b.open ? '#EEF2FF' : '#E0E7FF') : '#FFFFFF');
+    f.strokes = solid(n.kind === 'module' ? '#6366F1' : '#CBD5E1');
+    f.strokeWeight = 1;
   }
-
-  // Edges on top, in the frame's coordinates.
-  for (const r of layout.routes) {
-    const edge = drawn.get(r.edge);
-    if (!edge) throw new Error('Route "' + r.edge + '" is not a drawn edge of the view');
-    const pts: { x: number; y: number }[] = r.points.map((p: number[]) => ({ x: p[0], y: p[1] }));
-    if (pts.length < 2) throw new Error('Route "' + r.edge + '" has fewer than two points');
+  for (const s of plan.texts) {
+    const t = texts.get(s.owner + ':' + s.part)!;
+    const host = s.owner ? boxes.get(s.owner)! : frame;
+    if (t.parent !== host) host.appendChild(t);
+    t.fontName = { family: 'Inter', style: s.style };
+    t.fontSize = s.size;
+    if (t.characters !== s.text) t.characters = s.text;
+    t.fills = solid(s.color);
+    t.textAutoResize = 'HEIGHT';
+    t.resize(Math.max(1, s.width), t.height);
+    t.textTruncation = 'ENDING';
+    t.maxLines = 1;
+    t.x = s.x;
+    t.y = s.y;
+    tagNode(t, itemId);
+    t.setPluginData('part', s.part);
+  }
+  for (const r of plan.routes) {
+    const v = edges.get(r.edge.id)!;
+    const pts = r.pts;
+    const edge = r.edge;
+    if (v.parent !== frame) frame.appendChild(v);
     const minX = Math.min(...pts.map(p => p.x));
     const minY = Math.min(...pts.map(p => p.y));
-    const v = figma.createVector();
-    made.push(v);
-    frame.appendChild(v);
     v.vectorNetwork = {
       vertices: pts.map((p, i) => ({ x: p.x - minX, y: p.y - minY, strokeCap: i === pts.length - 1 ? 'ARROW_EQUILATERAL' : 'NONE' })),
       segments: pts.slice(1).map((_, i) => ({ start: i, end: i + 1 })),
@@ -1042,25 +1241,37 @@ function buildSoftwareFrame(data: any, itemId: string, made: SceneNode[]): Frame
     v.setPluginData('kind', 'edge');
     v.setPluginData('calls', JSON.stringify(edge.calls));
   }
-  return frame;
-}
 
-function discard(made: SceneNode[]): void {
-  for (let i = made.length - 1; i >= 0; i--) {
-    const n = made[i];
-    if (n.removed) continue;
-    try { n.remove(); } catch { /* already detached */ }
+  // 3. Remove the tagged nodes that are gone, keeping the user's layers inside them.
+  const keep = new Set<SceneNode>([...boxes.values(), ...texts.values(), ...edges.values()]);
+  const gone = inventory(frame, itemId);
+  const stale = [...gone.boxes.values(), ...gone.texts.values(), ...gone.edges.values()].filter(n => !keep.has(n));
+  for (const n of stale) {
+    if (n.removed || n.type !== 'FRAME') continue;
+    for (const c of [...(n as FrameNode).children]) {
+      if (c.getPluginData('itemId') !== itemId) moveInto(c, frame);
+    }
   }
+  for (const n of stale) {
+    if (!n.removed) n.remove();
+  }
+  frame.setPluginData('reconciled', '1');
+  bind(frame, frameId);
+  return { frame, count: plan.boxes.length + plan.routes.length, pins };
 }
 
 /**
- * Draws one software view for `itemId` as draw number `seq`. Reports `drawn`, `draw-failed` or
- * `draw-superseded` for that number; the item's current frame is replaced only on `drawn`.
+ * Draws one software view into the item's frame `frameId` (creating it if the page has none by
+ * that id) as draw number `seq`. Reports `drawn` (with the frame's node id, the file key if the
+ * plugin can read it, and the pins of boxes the user moved), `draw-failed` or `draw-superseded`.
+ * A draw without a frame id (the dev fixture loader) draws into the item's first frame.
  */
-async function drawSoftwareView(itemId: string, data: any, seq: number): Promise<void> {
-  latestSeq[itemId] = Math.max(latestSeq[itemId] || 0, seq);
+async function drawSoftwareView(itemId: string, frameIdIn: string | undefined, data: any, seq: number): Promise<void> {
+  const frameId = frameIdIn || bindFrames(itemId).frameIds[0];
+  const key = itemId + ' ' + frameId;
+  latestSeq[key] = Math.max(latestSeq[key] || 0, seq);
   const made: SceneNode[] = [];
-  const superseded = () => seq < (latestSeq[itemId] || 0);
+  const superseded = () => seq < (latestSeq[key] || 0);
   try {
     if (figma.editorType !== 'figma') throw new Error('Software views are drawn in Figma Design; open a Design file.');
     // All at once: one wait per draw.
@@ -1068,38 +1279,29 @@ async function drawSoftwareView(itemId: string, data: any, seq: number): Promise
       throw new Error('Could not load the font ' + f.family + ' ' + f.style);
     })));
     if (superseded()) {
-      figma.ui.postMessage({ type: 'draw-superseded', itemId, seq });
+      figma.ui.postMessage({ type: 'draw-superseded', itemId, frameId, seq });
       return;
     }
-    const old = softwareFrameOf(itemId);
-    const next = buildSoftwareFrame(data, itemId, made);
-    // Built beside the current frame (or at the viewport's centre), never over it.
-    if (old) {
-      next.x = old.x + old.width + 400;
-      next.y = old.y;
-    } else {
+    const existing = frameById(itemId, frameId);
+    const { frame, count, pins } = reconcileSoftwareView(data, itemId, frameId, existing, made);
+    if (!existing) {
+      delete unbornFrame[itemId];
       const c = (figma.viewport && (figma.viewport as any).center) || { x: 0, y: 0 };
-      next.x = Math.round(c.x - next.width / 2);
-      next.y = Math.round(c.y - next.height / 2);
+      frame.x = Math.round(c.x - frame.width / 2);
+      frame.y = Math.round(c.y - frame.height / 2);
+      try { figma.viewport.scrollAndZoomIntoView([frame]); } catch { /* not in a viewport */ }
     }
-    if (superseded()) {
-      discard(made);
-      figma.ui.postMessage({ type: 'draw-superseded', itemId, seq });
-      return;
-    }
-    if (old) {
-      next.x = old.x;
-      next.y = old.y;
-      old.remove();
-    } else {
-      try { figma.viewport.scrollAndZoomIntoView([next]); } catch { /* not in a viewport */ }
-    }
-    const count = made.filter(n => n.type === 'FRAME').length - 1 + made.filter(n => n.type === 'VECTOR').length;
-    figma.ui.postMessage({ type: 'drawn', itemId, seq, count });
+    figma.ui.postMessage({ type: 'drawn', itemId, frameId, seq, count, nodeId: frame.id, fileKey: figma.fileKey || null, pins });
   } catch (err) {
     discard(made);
-    figma.ui.postMessage({ type: 'draw-failed', itemId, seq, message: err && (err as any).message ? String((err as any).message) : String(err) });
+    figma.ui.postMessage({ type: 'draw-failed', itemId, frameId, seq, message: err && (err as any).message ? String((err as any).message) : String(err) });
   }
+}
+
+/** Between draws: the pins of boxes the user has moved in one frame. */
+function checkMoves(itemId: string, frameId: string): { pins: Record<string, [number, number]>; nodeId: string | null } {
+  const frame = frameById(itemId, frameId);
+  return frame ? { pins: movedPins(frame, itemId), nodeId: frame.id } : { pins: {}, nodeId: null };
 }
 
 // --- Renderer registry ---
@@ -1214,8 +1416,12 @@ figma.ui.onmessage = async (msg: any) => {
     saveItems(msg.items || []);
   } else if (msg.type === 'remove-item-nodes') {
     removeNodesForItem(msg.itemId);
+  } else if (msg.type === 'frames') {
+    figma.ui.postMessage({ type: 'reply', reqId: msg.reqId, itemId: msg.itemId, ...bindFrames(msg.itemId) });
+  } else if (msg.type === 'moves') {
+    figma.ui.postMessage({ type: 'reply', reqId: msg.reqId, itemId: msg.itemId, frameId: msg.frameId, fileKey: figma.fileKey || null, ...checkMoves(msg.itemId, msg.frameId) });
   } else if (msg.type === 'draw' && isSoftwareView(msg.data)) {
-    await drawSoftwareView(msg.itemId, msg.data, Number(msg.seq) || 0);
+    await drawSoftwareView(msg.itemId, msg.frameId, msg.data, Number(msg.seq) || 0);
   } else if (msg.type === 'draw') {
     lastData[msg.itemId] = msg.data;
     await draw(msg.itemId, msg.data);
